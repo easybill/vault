@@ -92,9 +92,9 @@ impl VaultFile {
 
         let version = BigEndian::read_u16(&header_buffer[2..4]);
 
-        if policy::by_file_version(version).is_none() {
+        let Some(policy) = policy::by_file_version(version) else {
             bail!("only version is supported, found {version}");
-        }
+        };
 
         let keyfile_size = BigEndian::read_u64(&header_buffer[4..12]) as usize;
         let secret_bytes_size = BigEndian::read_u64(&header_buffer[12..20]) as usize;
@@ -113,6 +113,18 @@ impl VaultFile {
         content
             .read_exact(&mut secret_content)
             .context("could not read secret contents")?;
+
+        if !policy.allows_trailing_data() {
+            let mut trailing_data = vec![];
+            content
+                .take(1)
+                .read_to_end(&mut trailing_data)
+                .context("could not read after the content")?;
+
+            if !trailing_data.is_empty() {
+                bail!("unexpected data after the content");
+            }
+        }
 
         Ok(VaultFile {
             version,

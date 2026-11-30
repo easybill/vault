@@ -392,7 +392,7 @@ fn keys_of_other_repositories_and_other_files_are_ignored() {
     let vault = TestVault::from_fixture(GOLDEN_V2);
     let dir = vault.path().join("carol_v2_keys");
     for name in [
-        "01a21196-0000-7000-8000-000000000000.pem".to_string(),
+        "01a22c87-0000-7000-8000-000000000000.pem".to_string(),
         "notes.txt".to_string(),
         format!("{REPOSITORY_ID}_to_rotate.pem"),
         format!("{REPOSITORY_ID}_backup_.pem"),

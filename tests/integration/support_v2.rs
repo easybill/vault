@@ -10,10 +10,11 @@
 //! | X-Wing ciphertext (1120) | nonce (12) | AES-256-GCM ciphertext | tag (16)
 //! ```
 //!
-//! X-Wing encapsulates a shared key for the recipient's public key, the AES-256 key is
-//! `SHA3-256("vault v2 aes-256-gcm" || shared key)` and the additional authenticated data is the
-//! 20 byte header. Keys are PEM files (`XWING PRIVATE KEY`: the 32 byte seed, `XWING PUBLIC KEY`:
-//! the 1216 byte encapsulation key).
+//! Nothing follows the tag. X-Wing encapsulates a shared key for the recipient's public key, the
+//! AES-256 key is `SHA3-256("vault v2 aes-256-gcm" || shared key)` and the additional
+//! authenticated data is the 20 byte header followed by the UTF-8 name of the secret, the name of
+//! its directory in `.vault/secrets`. Keys are PEM files (`XWING PRIVATE KEY`: the 32 byte seed,
+//! `XWING PUBLIC KEY`: the 1216 byte encapsulation key).
 
 #![allow(dead_code)] // Not all test modules use all helpers
 
@@ -45,7 +46,7 @@ pub const PUBLIC_KEY_LABEL: &str = "XWING PUBLIC KEY";
 pub const GOLDEN_V2: &str = "v2/golden";
 
 /// The repository ID of the golden V2 fixture.
-pub const REPOSITORY_ID: &str = "01a21196-8b34-7567-ac1e-89c8dea136b0";
+pub const REPOSITORY_ID: &str = "01a22c87-d133-77c2-b3ab-4ea1f8ce0a71";
 
 /// Secrets in the golden V2 fixture that carol (V2) can read.
 pub const CAROL_SECRETS: &[&str] = &[
@@ -161,9 +162,14 @@ pub fn header_v2(content_len: usize) -> Vec<u8> {
         .to_vec()
 }
 
-/// Decrypts a version 2 file with the given private key PEM. Panics if anything does not match
-/// the file format exactly or the authentication fails.
-pub fn reference_decrypt_v2(private_pem: &[u8], file: &[u8]) -> Vec<u8> {
+/// The additional authenticated data: the header followed by the name of the secret.
+fn associated_data(header: &[u8], secret_name: &str) -> Vec<u8> {
+    [header, secret_name.as_bytes()].concat()
+}
+
+/// Decrypts a version 2 file of the secret `secret_name` with the given private key PEM. Panics if
+/// anything does not match the file format exactly or the authentication fails.
+pub fn reference_decrypt_v2(private_pem: &[u8], secret_name: &str, file: &[u8]) -> Vec<u8> {
     let header = read_header(file);
     assert_eq!(header.magic, MAGIC, "magic");
     assert_eq!(header.version, VERSION_2, "version");
@@ -188,14 +194,15 @@ pub fn reference_decrypt_v2(private_pem: &[u8], file: &[u8]) -> Vec<u8> {
             &nonce,
             Payload {
                 msg: &file[kem_end + NONCE_SIZE..],
-                aad: &file[..HEADER_SIZE],
+                aad: &associated_data(&file[..HEADER_SIZE], secret_name),
             },
         )
         .expect("could not AES-GCM decrypt the content")
 }
 
-/// Encrypts `plaintext` into a version 2 file for the given public key PEM.
-pub fn reference_encrypt_v2(public_pem: &[u8], plaintext: &[u8]) -> Vec<u8> {
+/// Encrypts `plaintext` into a version 2 file of the secret `secret_name` for the given public key
+/// PEM.
+pub fn reference_encrypt_v2(public_pem: &[u8], secret_name: &str, plaintext: &[u8]) -> Vec<u8> {
     let (kem_ciphertext, shared_key) = decode_public_key(public_pem).encapsulate();
     let nonce = Nonce::<Aes256Gcm>::generate();
     let header = header_v2(NONCE_SIZE + plaintext.len() + TAG_SIZE);
@@ -207,7 +214,7 @@ pub fn reference_encrypt_v2(public_pem: &[u8], plaintext: &[u8]) -> Vec<u8> {
                 &nonce,
                 Payload {
                     msg: plaintext,
-                    aad: &header,
+                    aad: &associated_data(&header, secret_name),
                 },
             )
             .unwrap(),
@@ -217,13 +224,18 @@ pub fn reference_encrypt_v2(public_pem: &[u8], plaintext: &[u8]) -> Vec<u8> {
 }
 
 /// Asserts that `path` is a `.crypt` file with format version 2 (header layout and size) that
-/// the private key PEM decrypts to `plaintext`.
+/// the private key PEM decrypts to `plaintext` as the secret named after its directory.
 pub fn assert_v2_crypt_file(path: &Path, private_pem: &[u8], plaintext: &[u8]) {
     let file = std::fs::read(path)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
     let content_len = NONCE_SIZE + plaintext.len() + TAG_SIZE;
     let header = read_header(&file);
     let context = path.display();
+    let secret_name = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_else(|| panic!("{context}: no secret directory"));
 
     assert_eq!(header.magic, MAGIC, "{context}: magic");
     assert_eq!(header.version, VERSION_2, "{context}: version");
@@ -241,7 +253,7 @@ pub fn assert_v2_crypt_file(path: &Path, private_pem: &[u8], plaintext: &[u8]) {
         "{context}: file size"
     );
     assert_eq!(
-        reference_decrypt_v2(private_pem, &file),
+        reference_decrypt_v2(private_pem, secret_name, &file),
         plaintext,
         "{context}: plaintext"
     );

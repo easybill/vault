@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
 use globset::Glob;
@@ -262,10 +263,11 @@ impl KeyMap {
     }
 
     pub fn decrypt(&self, subscription_key: &str) -> Result<UnencryptedVaultFile> {
+        let secret_path = format!("./.vault/secrets/{subscription_key}");
+        let secret_name = secret_name(&secret_path);
+
         let possible_files: Vec<String> = {
             let mut buffer = vec![];
-
-            let secret_path = format!("./.vault/secrets/{subscription_key}");
 
             let paths = fs::read_dir(&secret_path).with_context(|| {
                 format!("could not read subscription path. directory is missing? {secret_path}")
@@ -308,7 +310,7 @@ impl KeyMap {
                     continue;
                 }
 
-                match policy.decrypt(pem, &vault_file) {
+                match policy.decrypt(pem, &vault_file, &secret_name) {
                     Ok(unencrypted_vault_file) => return Ok(unencrypted_vault_file),
                     Err(_) => {
                         continue;
@@ -356,6 +358,11 @@ impl KeyMap {
             bail!("could not find key for user");
         }
 
+        let secret_name = secret_name(&format!(
+            "./.vault/secrets/{subscription}",
+            subscription = subscription.name()
+        ));
+
         for public_key in public_keys_for_user.iter() {
             let new_filename = format!(
                 "./.vault/secrets/{subscription}/{key}.crypt",
@@ -369,7 +376,7 @@ impl KeyMap {
 
             let vault_file = public_key
                 .policy()
-                .encrypt(public_key, &unencrypted_vault_file)
+                .encrypt(public_key, &unencrypted_vault_file, &secret_name)
                 .with_context(|| {
                     format!(
                         "could not encrypt data using key {key}",
@@ -458,7 +465,7 @@ impl KeyMap {
 
         let vault_file = pem
             .policy()
-            .encrypt(pem.public_key(), &unencrypted_file)
+            .encrypt(pem.public_key(), &unencrypted_file, &secret_name(filepath))
             .with_context(|| {
                 format!(
                     "could not encrypt {filepath} with key {name}",
@@ -482,4 +489,29 @@ impl KeyMap {
 
         Ok(())
     }
+}
+
+/// The name of the secret at `path` (`./.vault/secrets/<key>`) as its directory is stored on disk:
+/// the last component of the canonical path, which has the stored spelling also on file systems
+/// that ignore case or normalize names. A symbolic link is not resolved, its own name is the name
+/// of the secret, so a link to another secret does not decrypt as this one. Without a canonical
+/// path, e.g. for a missing directory, the last component of `path`, else `path` itself.
+fn secret_name(path: &str) -> String {
+    let normalized: PathBuf = Path::new(path).components().collect();
+
+    let is_symlink =
+        fs::symlink_metadata(&normalized).is_ok_and(|metadata| metadata.file_type().is_symlink());
+    let canonical = if is_symlink {
+        None
+    } else {
+        fs::canonicalize(&normalized).ok()
+    };
+
+    canonical
+        .as_deref()
+        .and_then(Path::file_name)
+        .or_else(|| normalized.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+        .to_string()
 }
