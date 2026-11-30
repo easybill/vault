@@ -421,7 +421,7 @@ fn rotate_registered_backup_key_keeps_the_unregistered_current_key() {
     fs::create_dir(vault.secret_dir("ABANDONED")).unwrap();
     fs::write(
         vault.crypt_path("ABANDONED", "carol"),
-        reference_encrypt_v2(&abandoned_public, b"abandoned branch"),
+        reference_encrypt_v2(&abandoned_public, "ABANDONED", b"abandoned branch"),
     )
     .unwrap();
 

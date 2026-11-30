@@ -2,7 +2,7 @@
 # Generates the golden fixtures in ./golden.
 #
 # The fixtures are a repository with the V1 user alice and the V2 users carol and dave, written by
-# vault 2.0.0 from a checkout of the commit that added them:
+# vault 2.0.0 built from a checkout of the commit that last changed them:
 #
 #   tests/fixtures/v2/generate.sh <path-to-that-checkout>
 #

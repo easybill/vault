@@ -27,13 +27,27 @@ pub trait Policy: Debug + Send + Sync {
     /// and config).
     fn create_key(&self, username: &str) -> Result<Pem>;
 
+    /// Whether data after the content given in the header of a `.crypt` file of this policy is
+    /// ignored instead of rejected.
+    fn allows_trailing_data(&self) -> bool;
+
+    /// Encrypts `plaintext` for `public_key`. `secret_name` is the name of the secret, the name of
+    /// its directory in `.vault/secrets`.
     fn encrypt(
         &self,
         public_key: &PublicKey,
         plaintext: &UnencryptedVaultFile,
+        secret_name: &str,
     ) -> Result<VaultFile>;
 
-    fn decrypt(&self, pem: &Pem, file: &VaultFile) -> Result<UnencryptedVaultFile>;
+    /// Decrypts `file` with `pem`. `secret_name` is the name of the secret the file belongs to,
+    /// the name of its directory in `.vault/secrets`.
+    fn decrypt(
+        &self,
+        pem: &Pem,
+        file: &VaultFile,
+        secret_name: &str,
+    ) -> Result<UnencryptedVaultFile>;
 
     /// Creates the key pair that replaces `replaced` in a rotation and registers it in the
     /// repository as user `username`. `replaced` belongs to this policy or to an older one.

@@ -17,7 +17,7 @@ use x_wing::{
 use crate::Result;
 use crate::key::{Pem, PrivateKey, PublicKey, read_key_file};
 use crate::policy::{Policy, Rename};
-use crate::proto::{UnencryptedVaultFile, VaultFile};
+use crate::proto::{UnencryptedVaultFile, VAULT_HEADER_SIZE, VaultFile};
 
 const PRIVATE_KEY_LABEL: &str = "XWING PRIVATE KEY";
 const PUBLIC_KEY_LABEL: &str = "XWING PUBLIC KEY";
@@ -221,10 +221,16 @@ impl Policy for Version2 {
         create_key_pair(&key_dir, repository_id, "", username, b"subscriptions = []")
     }
 
+    fn allows_trailing_data(&self) -> bool {
+        false
+    }
+
+    /// The file is bound to `secret_name` by the associated data ([`associated_data`]).
     fn encrypt(
         &self,
         public_key: &PublicKey,
         plaintext: &UnencryptedVaultFile,
+        secret_name: &str,
     ) -> Result<VaultFile> {
         let encapsulation_key = decode_public_key(public_key.data())
             .with_context(|| format!("invalid public key {}", public_key.name()))?;
@@ -240,7 +246,7 @@ impl Policy for Version2 {
                 &nonce,
                 Payload {
                     msg: plaintext.content(),
-                    aad: &header,
+                    aad: &associated_data(&header, secret_name),
                 },
             )
             .map_err(|_| anyhow!("could not encrypt the content"))?;
@@ -255,7 +261,13 @@ impl Policy for Version2 {
         ))
     }
 
-    fn decrypt(&self, pem: &Pem, file: &VaultFile) -> Result<UnencryptedVaultFile> {
+    /// Fails unless the file was encrypted for `secret_name` ([`associated_data`]).
+    fn decrypt(
+        &self,
+        pem: &Pem,
+        file: &VaultFile,
+        secret_name: &str,
+    ) -> Result<UnencryptedVaultFile> {
         let kem_ciphertext = Ciphertext::try_from(file.keyfile_content()).map_err(|_| {
             anyhow!(
                 "the X-Wing ciphertext must have {CIPHERTEXT_SIZE} bytes, found {}",
@@ -280,7 +292,7 @@ impl Policy for Version2 {
                 &nonce,
                 Payload {
                     msg: ciphertext,
-                    aad: &file.header(),
+                    aad: &associated_data(&file.header(), secret_name),
                 },
             )
             .map_err(|_| anyhow!("could not decrypt the content"))?;
@@ -609,6 +621,14 @@ fn create_file(path: &Path, content: &[u8], private: bool) -> Result<()> {
         .with_context(|| format!("could not write to {}", path.display()))
 }
 
+/// The associated data of a file: its 20 byte header followed by the name of the secret (UTF-8).
+/// The name of the `<user>.crypt` file is not part of it, the recipient is bound by the key.
+fn associated_data(header: &[u8; VAULT_HEADER_SIZE], secret_name: &str) -> Vec<u8> {
+    let mut associated_data = header.to_vec();
+    associated_data.extend_from_slice(secret_name.as_bytes());
+    associated_data
+}
+
 /// The AES-256-GCM cipher keyed with `SHA3-256(CONTENT_KEY_LABEL || shared_key)`.
 fn content_cipher(shared_key: &SharedKey) -> Aes256Gcm {
     let key = Sha3_256::new()
@@ -664,7 +684,8 @@ fn decode_public_key(data: &[u8]) -> Result<EncapsulationKey> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::proto::VAULT_HEADER_SIZE;
+
+    const SECRET_NAME: &str = "SECRET";
 
     fn generate_pem() -> Pem {
         let decapsulation_key = DecapsulationKey::generate();
@@ -683,6 +704,7 @@ mod test {
             .encrypt(
                 pem.public_key(),
                 &UnencryptedVaultFile::new(plaintext.to_vec()),
+                SECRET_NAME,
             )
             .unwrap();
         let mut bytes = vec![];
@@ -691,8 +713,15 @@ mod test {
     }
 
     fn decrypt_bytes(pem: &Pem, bytes: &[u8]) -> Result<Vec<u8>> {
+        decrypt_bytes_as(pem, bytes, SECRET_NAME)
+    }
+
+    fn decrypt_bytes_as(pem: &Pem, bytes: &[u8], secret_name: &str) -> Result<Vec<u8>> {
         let file = VaultFile::open(bytes)?;
-        Ok(Version2.decrypt(pem, &file)?.content().to_vec())
+        Ok(Version2
+            .decrypt(pem, &file, secret_name)?
+            .content()
+            .to_vec())
     }
 
     #[test]
@@ -730,14 +759,21 @@ mod test {
         let mut version_1 = bytes.clone();
         version_1[2..4].copy_from_slice(&1u16.to_be_bytes());
 
-        // A shorter content length still parses, the last byte of the tag is then left unread.
-        let mut shorter_content = bytes.clone();
+        // A content length one byte shorter, with the last byte of the tag removed to match it,
+        // still parses, only the decryption rejects it.
+        let mut shorter_content = bytes[..bytes.len() - 1].to_vec();
         let content_len = u64::from_be_bytes(bytes[12..20].try_into().unwrap());
         shorter_content[12..20].copy_from_slice(&(content_len - 1).to_be_bytes());
+        assert!(VaultFile::open(shorter_content.as_slice()).is_ok());
+
+        // An intact file followed by one more byte, rejected when it is read.
+        let mut trailing_data = bytes.clone();
+        trailing_data.push(0);
 
         for (region, tampered) in [
             ("header version", version_1),
             ("header content length", shorter_content),
+            ("trailing data", trailing_data),
             ("KEM ciphertext start", flip(VAULT_HEADER_SIZE)),
             ("KEM ciphertext end", flip(nonce_start - 1)),
             ("nonce", flip(nonce_start)),
@@ -755,6 +791,7 @@ mod test {
             .encrypt(
                 pem.public_key(),
                 &UnencryptedVaultFile::new(b"hello world".to_vec()),
+                SECRET_NAME,
             )
             .unwrap();
 
@@ -763,14 +800,28 @@ mod test {
             file.keyfile_content()[..CIPHERTEXT_SIZE - 1].to_vec(),
             file.secret_content().to_vec(),
         );
-        assert!(Version2.decrypt(&pem, &short_kem).is_err());
+        assert!(Version2.decrypt(&pem, &short_kem, SECRET_NAME).is_err());
 
         let short_content = VaultFile::new(
             2,
             file.keyfile_content().to_vec(),
             file.secret_content()[..NONCE_SIZE + TAG_SIZE - 1].to_vec(),
         );
-        assert!(Version2.decrypt(&pem, &short_content).is_err());
+        assert!(Version2.decrypt(&pem, &short_content, SECRET_NAME).is_err());
+    }
+
+    #[test]
+    fn test_other_secret_name_fails() {
+        let pem = generate_pem();
+        let bytes = encrypt_to_bytes(&pem, b"hello world");
+        assert_eq!(decrypt_bytes(&pem, &bytes).unwrap(), b"hello world");
+
+        for secret_name in ["", "SECRE", "SECRET2", "secret", "OTHER"] {
+            assert!(
+                decrypt_bytes_as(&pem, &bytes, secret_name).is_err(),
+                "{secret_name:?}"
+            );
+        }
     }
 
     #[test]

@@ -208,10 +208,16 @@ impl Policy for Version1 {
         ))
     }
 
+    fn allows_trailing_data(&self) -> bool {
+        true
+    }
+
+    /// The file is not bound to `secret_name`.
     fn encrypt(
         &self,
         public_key: &PublicKey,
         plaintext: &UnencryptedVaultFile,
+        _secret_name: &str,
     ) -> Result<VaultFile> {
         // at first, we need an AES key, we store the AES key using RSA
         let mut aes_key = [0; KEY_SIZE];
@@ -236,7 +242,13 @@ impl Policy for Version1 {
         Ok(VaultFile::new(self.file_version(), key, content_with_iv))
     }
 
-    fn decrypt(&self, pem: &Pem, file: &VaultFile) -> Result<UnencryptedVaultFile> {
+    /// The file is not bound to `secret_name`.
+    fn decrypt(
+        &self,
+        pem: &Pem,
+        file: &VaultFile,
+        _secret_name: &str,
+    ) -> Result<UnencryptedVaultFile> {
         // at first, we need to extract the AES key using the private RSA key.
         let aes_key = Self::key_decrypt(pem.private_key(), file.keyfile_content())
             .context("could not decrypt AES key using the private RSA key")?;

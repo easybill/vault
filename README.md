@@ -232,8 +232,11 @@ Structure of a Vault (.crypt) file (version 2):
 
 KEY is the X-Wing (ML-KEM-768 + X25519) ciphertext (1120 bytes) that encapsulates a shared secret to the recipient's
 public key. The content key is `SHA3-256("vault v2 aes-256-gcm" || shared secret)`.
-CONTENT is a random 12 byte nonce followed by the AES-256-GCM ciphertext and its 16 byte tag. The 20 HEADER bytes are
-authenticated as associated data, a changed header fails decryption like changed content.
+CONTENT is a random 12 byte nonce followed by the AES-256-GCM ciphertext and its 16 byte tag. The 20 HEADER bytes
+followed by the name of the secret (the name of its directory in `./.vault/secrets/` as stored on disk, UTF-8) are
+authenticated as associated data, so a changed header or a file moved to another secret fails decryption like changed
+content. The file name `[USER].crypt` is not part of it, the recipient is bound by the key. A version 2 file with data
+after CONTENT is rejected.
 
 V2 keys are PEM files: `XWING PRIVATE KEY` holds the 32 byte private key seed, `XWING PUBLIC KEY` the 1216 byte public
 key.

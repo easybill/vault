@@ -180,7 +180,7 @@ fn reference_decryptor_agrees_with_golden_v2_files() {
         let plaintext = if user == "alice" {
             reference_decrypt(&alice_private_key(), &file)
         } else {
-            reference_decrypt_v2(&v2_private_key(&user), &file)
+            reference_decrypt_v2(&v2_private_key(&user), &secret, &file)
         };
         assert_eq!(
             plaintext,
@@ -233,6 +233,39 @@ fn v1_user_gets_its_golden_v2_secrets() {
     );
 }
 
+#[test]
+fn v2_secret_name_is_the_last_path_component() {
+    let vault = TestVault::from_fixture(GOLDEN_V2);
+    for secret in ["../secrets/SIMPLE", "./SIMPLE", "SIMPLE/"] {
+        assert_success(
+            &get(as_v2_user(&vault, "carol"), secret),
+            b"hello world",
+            "",
+            secret,
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_secret_directory_that_is_a_symlink_is_not_decrypted() {
+    let vault = TestVault::from_fixture(GOLDEN_V2);
+    // The link is not resolved, its name is not the secret name the files are bound to.
+    std::os::unix::fs::symlink("SIMPLE", vault.secret_dir("LINK")).unwrap();
+
+    assert_failure(
+        &get(as_v2_user(&vault, "carol"), "LINK"),
+        COULD_NOT_FIND_KEY,
+        "LINK",
+    );
+    assert_success(
+        &get(as_v2_user(&vault, "carol"), "SIMPLE"),
+        &vault.expected("SIMPLE"),
+        "",
+        "SIMPLE",
+    );
+}
+
 // MARK: Crafted files
 
 const CRAFTED: &str = "CRAFTED";
@@ -245,29 +278,73 @@ fn get_crafted(file: &[u8]) -> Output {
     get(as_v2_user(&vault, "carol"), CRAFTED)
 }
 
-#[test]
-fn crafted_v2_file_decrypts() {
-    let file = reference_encrypt_v2(&v2_public_key("carol"), b"crafted content");
-    assert_success(&get_crafted(&file), b"crafted content", "", CRAFTED);
+/// A version 2 file of the secret CRAFTED for carol.
+fn crafted_file() -> Vec<u8> {
+    reference_encrypt_v2(&v2_public_key("carol"), CRAFTED, b"crafted content")
 }
 
 #[test]
-fn crafted_v2_file_with_trailing_bytes_decrypts() {
-    let mut file = reference_encrypt_v2(&v2_public_key("carol"), b"crafted content");
+fn crafted_v2_file_decrypts() {
+    assert_success(
+        &get_crafted(&crafted_file()),
+        b"crafted content",
+        "",
+        CRAFTED,
+    );
+}
+
+#[test]
+fn crafted_v2_file_with_trailing_bytes_is_rejected() {
+    let mut file = crafted_file();
     file.extend_from_slice(b"TRAILING");
-    // Bytes after the lengths given in the header are never read.
-    assert_success(&get_crafted(&file), b"crafted content", "", CRAFTED);
+    // Reading the file fails, before any decryption.
+    assert_failure(
+        &get_crafted(&file),
+        "Vault error: could not create vault file.\n\nCaused by:\n    \
+         unexpected data after the content\n",
+        CRAFTED,
+    );
 }
 
 #[test]
 fn crafted_v2_file_for_another_key_is_not_decrypted() {
-    let file = reference_encrypt_v2(&v2_public_key("dave"), b"for dave");
+    let file = reference_encrypt_v2(&v2_public_key("dave"), CRAFTED, b"for dave");
     assert_failure(&get_crafted(&file), COULD_NOT_FIND_KEY, CRAFTED);
 }
 
 #[test]
+fn crafted_v2_file_for_another_secret_is_not_decrypted() {
+    let file = reference_encrypt_v2(&v2_public_key("carol"), "OTHER", b"crafted content");
+    assert_failure(&get_crafted(&file), COULD_NOT_FIND_KEY, CRAFTED);
+}
+
+#[test]
+fn v2_file_in_the_directory_of_another_secret_is_not_decrypted() {
+    let vault = TestVault::from_fixture(GOLDEN_V2);
+    let simple = fs::read(vault.crypt_path("SIMPLE", "carol")).unwrap();
+    // Over the file of another secret and into the directory of a new one.
+    fs::write(vault.crypt_path("EMPTY", "carol"), &simple).unwrap();
+    fs::create_dir(vault.secret_dir(CRAFTED)).unwrap();
+    fs::write(vault.crypt_path(CRAFTED, "carol"), &simple).unwrap();
+
+    for secret in ["EMPTY", CRAFTED] {
+        assert_failure(
+            &get(as_v2_user(&vault, "carol"), secret),
+            COULD_NOT_FIND_KEY,
+            secret,
+        );
+    }
+    assert_success(
+        &get(as_v2_user(&vault, "carol"), "SIMPLE"),
+        &vault.expected("SIMPLE"),
+        "",
+        "SIMPLE",
+    );
+}
+
+#[test]
 fn crafted_tampered_v2_files_are_not_decrypted() {
-    let file = reference_encrypt_v2(&v2_public_key("carol"), b"crafted content");
+    let file = crafted_file();
     let nonce_start = HEADER_SIZE + KEM_CIPHERTEXT_SIZE;
     let ciphertext_start = nonce_start + NONCE_SIZE;
     let flip = |index: usize| {
@@ -276,8 +353,8 @@ fn crafted_tampered_v2_files_are_not_decrypted() {
         tampered
     };
 
-    // A shorter content length still parses, the last byte of the tag is then left unread.
-    let mut shorter_content = file.clone();
+    // A content length one byte shorter, with the last byte of the tag removed to match it.
+    let mut shorter_content = file[..file.len() - 1].to_vec();
     let content_len = read_header(&file).content_len;
     shorter_content[12..20].copy_from_slice(&(content_len - 1).to_be_bytes());
 
@@ -306,7 +383,7 @@ fn crafted_tampered_v2_files_are_not_decrypted() {
 
 #[test]
 fn crafted_v2_file_with_version_1_is_not_decrypted() {
-    let mut file = reference_encrypt_v2(&v2_public_key("carol"), b"crafted content");
+    let mut file = crafted_file();
     file[2..4].copy_from_slice(&1u16.to_be_bytes());
     // A version 1 file is only tried with V1 keys, and none is loaded.
     assert_failure(&get_crafted(&file), COULD_NOT_FIND_KEY, CRAFTED);

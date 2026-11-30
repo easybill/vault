@@ -120,6 +120,43 @@ fn v1_key_fulfills_a_subscription_of_a_v2_user() {
 }
 
 #[test]
+fn v2_secret_name_has_the_spelling_of_the_directory_on_disk() {
+    let vault = TestVault::from_fixture(GOLDEN_V2);
+    if !vault.secret_dir("glob_a").exists() {
+        // A case-sensitive file system, `glob_a` is not the secret `GLOB_A`.
+        return;
+    }
+
+    assert_success(
+        &get(as_v2_user(&vault, "carol"), "simple"),
+        b"hello world",
+        "",
+        "get simple",
+    );
+
+    set_subscriptions(&vault, "carol", r#"["glob_a"]"#);
+    assert_success(
+        &run(&mut vault.command()),
+        &fulfilled("alice", &[("carol", "glob_a")]),
+        "",
+        "alice",
+    );
+    assert_v2_crypt_file(
+        &vault.crypt_path("GLOB_A", "carol"),
+        &v2_private_key("carol"),
+        b"glob a",
+    );
+    for secret in ["GLOB_A", "glob_a"] {
+        assert_success(
+            &get(as_v2_user(&vault, "carol"), secret),
+            b"glob a",
+            "",
+            secret,
+        );
+    }
+}
+
+#[test]
 fn v2_key_fulfills_subscriptions_of_v1_and_v2_users() {
     let vault = TestVault::from_fixture(GOLDEN_V2);
     set_subscriptions(&vault, "alice", r#"["SHARED", "SIMPLE"]"#);
