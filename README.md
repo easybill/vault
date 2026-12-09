@@ -62,7 +62,7 @@ V1 users are created with `vault create-openssl-key`, see [V1 keys](#v1-keys).
 
 ```sh
 # To create a new secret just put the file into the Secrets folder. The file name will later become the name of the secret.
-echo "this is secret" > ./.vault/secrets/MY_NEW_SECRET
+echo -n "this is secret" > ./.vault/secrets/MY_NEW_SECRET
 
 # now just call vault and it will find the unencrypted secret and ask if you want to encrypt it.
 vault
